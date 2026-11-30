@@ -24,8 +24,14 @@ void UI_Constructor::pushNotificationHandler() {
         return;
     }
 
-    // Never step on an in-progress transmission or queue.
-    if (isMessageQueuedForTransmit() || !m_txMessageQueue.isEmpty()) {
+    // Never interrupt an active QSO when a callsign is selected.
+    if (!callsignSelected().isEmpty()) {
+        return;
+    }
+
+    // Never transmit over an in-progress multi-frame reception or active TX queue.
+    if (!m_messageBuffer.isEmpty() || isMessageQueuedForTransmit() ||
+        !m_txMessageQueue.isEmpty()) {
         return;
     }
 
