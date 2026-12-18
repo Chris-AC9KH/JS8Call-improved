@@ -249,8 +249,18 @@ UI_Constructor::~UI_Constructor() {
         fftwf_export_wisdom_to_filename(wisdomFileName());
     }
 
+    m_config.shutdown_transceiver();
+
     m_networkThread.quit();
     m_networkThread.wait();
+
+    // The CAT worker is joined; flush its queued commands and stop audio
+    // before closing the session on its owning thread.
+    QMetaObject::invokeMethod(m_tciSession, [this]() {
+        m_audioInput->stop();
+        m_audioOutput->stop();
+        m_tciSession->disconnectFromServer();
+    }, Qt::BlockingQueuedConnection);
 
     m_audioThread.quit();
     m_audioThread.wait();

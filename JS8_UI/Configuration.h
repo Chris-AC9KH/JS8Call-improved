@@ -315,6 +315,9 @@ class Configuration final : public QObject {
     // Close down connection to rig.
     void transceiver_offline();
 
+    /** @brief Stop the rig and join its worker before application shutdown. */
+    void shutdown_transceiver();
+
     // Set transceiver frequency in Hertz.
     Q_SLOT void transceiver_frequency(Frequency);
 

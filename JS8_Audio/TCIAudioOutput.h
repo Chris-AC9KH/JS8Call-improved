@@ -1,3 +1,8 @@
+/**
+ * @file TCIAudioOutput.h
+ * @brief Transmit modulator audio over a shared TCI connection.
+ */
+
 #ifndef TCI_AUDIO_OUTPUT_HPP_
 #define TCI_AUDIO_OUTPUT_HPP_
 
@@ -12,11 +17,19 @@
 #include <QTimer>
 #include <QUrl>
 
+/**
+ * @brief Stream modulator samples to a TCI server on the audio thread.
+ *
+ * Uses the session-owned client and supports client-paced and server-paced
+ * (TX_CHRONO) transmission. Disconnects clear the active transmit state.
+ */
 class TCIAudioOutput final : public AudioOutputStream {
   Q_OBJECT
 
 public:
+  /** @brief Construct the transmit adapter. */
   explicit TCIAudioOutput(QObject *parent = nullptr);
+  /** @brief Stop transmission before destruction. */
   ~TCIAudioOutput() override;
 
 public Q_SLOTS:
@@ -25,10 +38,15 @@ public Q_SLOTS:
   void resume() override;
   void reset() override;
   void stop() override;
+  /** @brief Set transmit attenuation in dB. */
   void set_attenuation(qreal attenuation_db);
+  /** @brief Restore unity transmit gain. */
   void reset_attenuation();
+  /** @brief Validate a server timing request before consuming source samples. */
   void handle_tx_chrono_requested(TciTxAudioPolicy policy);
+  /** @brief Attach the non-owning session before use. */
   void setSession(TCISession *session);
+  /** @brief Select the transmit endpoint without overriding CAT endpoint selection. */
   void setUrl(QUrl const &url);
 
 

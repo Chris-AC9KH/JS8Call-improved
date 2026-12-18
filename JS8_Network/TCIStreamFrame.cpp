@@ -1,3 +1,8 @@
+/**
+ * @file TCIStreamFrame.cpp
+ * @brief Parse and serialize TCI binary stream frames.
+ */
+
 #include "TCIStreamFrame.h"
 
 #include <QDebug>

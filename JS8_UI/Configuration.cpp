@@ -131,6 +131,7 @@
 //
 
 #include "Configuration.h"
+#include "JS8_Network/TCISession.h"
 #include "JS8_Include/Maidenhead.h"
 #include "JS8_Include/SettingsGroup.h"
 #include "JS8_Include/pimpl_impl.h"
@@ -463,9 +464,11 @@ class Configuration::impl final : public QDialog {
     }
     void set_cached_mode();
 
-    bool open_rig(bool force = false);
+    bool open_rig(bool force = false, bool test = false);
     // bool set_mode ();
     void close_rig();
+    void shutdown_transceiver();
+    void disconnect_tci_test_session();
     TransceiverFactory::ParameterPack gather_rig_data() const;
     void enumerate_rigs();
     void set_rig_invariants();
@@ -558,10 +561,14 @@ class Configuration::impl final : public QDialog {
     Configuration *const self_; // back pointer to public interface
 
     QThread *transceiver_thread_;
+    QObject *transceiver_thread_context_ = nullptr;
     TransceiverFactory transceiver_factory_;
+    TCISession *tci_session_ = nullptr;
     QList<QMetaObject::Connection> rig_connections_;
     QTimer *tci_retry_timer_ = nullptr;
     bool tci_retrying_ = false;
+    bool tci_test_only_ = false;
+    unsigned rig_generation_ = 0;
 
     QScopedPointer<Ui::configuration_dialog> ui_;
 
@@ -817,20 +824,11 @@ bool Configuration::is_tci_rig_selected() const
 }
 QUrl Configuration::tci_url() const
 {
-    QString endpoint = m_->rig_params_.network_port.trimmed();
-
-    if (endpoint.isEmpty())
-        endpoint = QStringLiteral("127.0.0.1:40001");
-
-    if (endpoint.startsWith(QStringLiteral("ws://"), Qt::CaseInsensitive) ||
-        endpoint.startsWith(QStringLiteral("wss://"), Qt::CaseInsensitive)) {
-        return QUrl(endpoint);
-        }
-
-    return QUrl(QStringLiteral("ws://%1").arg(endpoint));
+    return TCISession::serverUrl(m_->rig_params_.network_port);
 }
 void Configuration::set_tci_session(TCISession *session)
 {
+    m_->tci_session_ = session;
     m_->transceiver_factory_.set_tci_session(session);
 }
 AudioInputDevice Configuration::audio_input_device() const
@@ -1125,6 +1123,10 @@ void Configuration::transceiver_offline() {
     qCDebug(configuration_js8)
         << "Configuration::transceiver_offline:" << m_->cached_rig_state_;
     m_->close_rig();
+}
+
+void Configuration::shutdown_transceiver() {
+    m_->shutdown_transceiver();
 }
 
 void Configuration::transceiver_frequency(Frequency f) {
@@ -1841,6 +1843,10 @@ Configuration::impl::impl(Configuration *self, QDir const &temp_directory,
     notification_audio_output_device_ = next_notification_audio_output_device_;
 
     transceiver_thread_ = new QThread{this};
+    transceiver_thread_context_ = new QObject;
+    transceiver_thread_context_->moveToThread(transceiver_thread_);
+    connect(transceiver_thread_, &QThread::finished,
+            transceiver_thread_context_, &QObject::deleteLater);
     transceiver_thread_->start();
 
     // A failed startup is shut down by TransceiverBase and Configuration.
@@ -1858,9 +1864,26 @@ Configuration::impl::impl(Configuration *self, QDir const &temp_directory,
 }
 
 Configuration::impl::~impl() {
-    transceiver_thread_->quit();
-    transceiver_thread_->wait();
+    shutdown_transceiver();
     write_settings();
+}
+
+void Configuration::impl::shutdown_transceiver() {
+    if (!transceiver_thread_->isRunning())
+        return;
+
+    tci_retrying_ = false;
+    close_rig();
+
+    // Queue quit behind the rig's stop request so CAT can release PTT
+    // before the shared TCI session is destroyed.
+    QMetaObject::invokeMethod(transceiver_thread_context_,
+        [thread = transceiver_thread_]() { thread->quit(); },
+        Qt::QueuedConnection);
+    transceiver_thread_->wait();
+    transceiver_thread_context_ = nullptr;
+    transceiver_factory_.set_tci_session(nullptr);
+    tci_session_ = nullptr;
 }
 
 void Configuration::impl::initialize_models() {
@@ -1985,6 +2008,9 @@ void Configuration::impl::initialize_models() {
     ui_->heartbeat_spin_box->setValue(heartbeat_);
     ui_->tx_watchdog_spin_box->setValue(watchdog_);
     ui_->rig_combo_box->setCurrentText(rig_params_.rig_name);
+    // The port type may be unchanged when restoring settings after Test CAT.
+    if (rig_params_.rig_name == QStringLiteral("TCI"))
+        ui_->CAT_port_combo_box->setCurrentText(rig_params_.network_port);
     ui_->TX_mode_button_group->button(data_mode_)->setChecked(true);
     ui_->split_mode_button_group->button(rig_params_.split_mode)
         ->setChecked(true);
@@ -3023,6 +3049,14 @@ QStringList splitWords(QString callsString) {
 }
 
 bool Configuration::impl::validate() {
+    if (ui_->rig_combo_box->currentText() == QStringLiteral("TCI") &&
+        TCISession::serverUrl(ui_->CAT_port_combo_box->currentText()).isEmpty()) {
+        find_tab(ui_->CAT_port_combo_box);
+        JS8MessageBox::critical_message(this, tr("Invalid TCI server address. "
+                                               "Enter a hostname or IP address and optional port."));
+        return false;
+    }
+
     if (ui_->eot_line_edit->text().trimmed().left(2).isEmpty()) {
         JS8MessageBox::critical_message(
             this, tr("Please enter an end of transmission character"));
@@ -3226,7 +3260,10 @@ void Configuration::impl::accept() {
 
     // open_rig() uses values from models so we use it to validate the
     // Transceiver settings before agreeing to accept the configuration
-    if (temp_rig_params != rig_params_ && !open_rig()) {
+    const bool failed_tci_test = tci_test_only_ && !rig_active_;
+    tci_test_only_ = false;
+    if ((temp_rig_params != rig_params_ || temp_rig_params != saved_rig_params_ ||
+         failed_tci_test) && !open_rig()) {
         return; // not accepting
     }
 
@@ -3590,17 +3627,19 @@ void Configuration::impl::accept() {
 }
 
 void Configuration::impl::reject() {
+    tci_test_only_ = false;
     initialize_models(); // reverts to settings as at exec ()
 
     // check if the Transceiver instance changed, in which case we need
     // to re open any prior Transceiver type
     if (rig_changed_) {
-        if (have_rig_) {
+        if (have_rig_ || rig_params_.rig_name == QStringLiteral("TCI")) {
             // we have to do this since the rig has been opened since we
             // were exec'ed even though it might fail
             open_rig();
         } else {
             close_rig();
+            disconnect_tci_test_session();
         }
     }
 
@@ -4025,12 +4064,8 @@ void Configuration::impl::on_test_CAT_push_button_clicked() {
         return;
     }
 
-    ui_->test_CAT_push_button->setStyleSheet({});
-    if (open_rig(true)) {
-        // Q_EMIT sync (true);
-    }
-
     set_rig_invariants();
+    open_rig(true, true);
 }
 
 void Configuration::impl::on_test_PTT_push_button_clicked(bool checked) {
@@ -4400,11 +4435,13 @@ bool Configuration::impl::have_rig() {
     return rig_active_;
 }
 
-bool Configuration::impl::open_rig(bool force) {
+bool Configuration::impl::open_rig(bool force, bool test) {
     auto result = false;
 
     auto const rig_data = gather_rig_data();
-    if (rig_data.rig_name != QStringLiteral("TCI")) {
+    if (force || !rig_active_ || rig_data != saved_rig_params_)
+        tci_test_only_ = test && rig_data.rig_name == QStringLiteral("TCI");
+    if (tci_test_only_ || rig_data.rig_name != QStringLiteral("TCI")) {
         tci_retrying_ = false;
         if (tci_retry_timer_)
             tci_retry_timer_->stop();
@@ -4412,6 +4449,11 @@ bool Configuration::impl::open_rig(bool force) {
     if (force || !rig_active_ || rig_data != saved_rig_params_) {
         try {
             close_rig();
+            if (rig_data.rig_name != QStringLiteral("TCI"))
+                disconnect_tci_test_session();
+            saved_rig_params_ = rig_data;
+            rig_changed_ = true;
+            const auto generation = rig_generation_;
 
             // create a new Transceiver object
             auto rig =
@@ -4431,13 +4473,22 @@ bool Configuration::impl::open_rig(bool force) {
             // these connections cross the thread boundary
             rig_connections_ << connect(
                 rig.get(), &Transceiver::resolution, this,
-                [this](int resolution) { rig_resolution_ = resolution; });
+                [this, generation](int resolution) {
+                    if (generation == rig_generation_)
+                        rig_resolution_ = resolution;
+                });
             rig_connections_
                 << connect(rig.get(), &Transceiver::update, this,
-                           &Configuration::impl::handle_transceiver_update);
+                           [this, generation](TransceiverState const &state, unsigned sequence) {
+                               if (generation == rig_generation_)
+                                   handle_transceiver_update(state, sequence);
+                           });
             rig_connections_
                 << connect(rig.get(), &Transceiver::failure, this,
-                           &Configuration::impl::handle_transceiver_failure);
+                           [this, generation](QString const &reason) {
+                               if (generation == rig_generation_)
+                                   handle_transceiver_failure(reason);
+                           });
 
             // setup thread safe startup and close down semantics
             rig_connections_
@@ -4472,9 +4523,6 @@ bool Configuration::impl::open_rig(bool force) {
         } catch (std::exception const &e) {
             handle_transceiver_failure(e.what());
         }
-
-        saved_rig_params_ = rig_data;
-        rig_changed_ = true;
     } else {
         result = true;
     }
@@ -4590,9 +4638,9 @@ void Configuration::impl::handle_transceiver_update(
                 TransceiverFactory::PTT_method_DTR == ptt_method ||
                 TransceiverFactory::PTT_method_RTS == ptt_method);
         }
-    } else if (!tci_retrying_) {
-        // A failed TCI startup has already been closed. Do not cancel its
-        // pending retry when the base class publishes its offline state.
+    } else if (!tci_retrying_ && sequence_number == transceiver_command_number_) {
+        // A failed startup publishes the previous command number before
+        // emitting failure; leave that failure connected to report the reason.
         close_rig();
     }
 
@@ -4623,7 +4671,8 @@ void Configuration::impl::handle_transceiver_failure(QString const &reason) {
     close_rig();
     ui_->test_PTT_push_button->setChecked(false);
 
-    if (is_tci) {
+    if (is_tci && !tci_test_only_ &&
+        !TCISession::serverUrl(saved_rig_params_.network_port).isEmpty()) {
         tci_retrying_ = true;
         qCWarning(configuration_js8)
             << "TCI unavailable; retrying startup in 3 seconds:" << reason;
@@ -4635,6 +4684,7 @@ void Configuration::impl::handle_transceiver_failure(QString const &reason) {
         return;
     }
 
+    tci_retrying_ = false;
     if (isVisible()) {
         JS8MessageBox::critical_message(this, tr("Rig failure"), reason);
     } else {
@@ -4643,7 +4693,20 @@ void Configuration::impl::handle_transceiver_failure(QString const &reason) {
     }
 }
 
+void Configuration::impl::disconnect_tci_test_session() {
+    if (!tci_session_ || !transceiver_thread_context_ ||
+        saved_rig_params_.rig_name != QStringLiteral("TCI") ||
+        rig_params_.rig_name == QStringLiteral("TCI"))
+        return;
+
+    // Stop the test rig before closing its connection on the audio thread.
+    QMetaObject::invokeMethod(transceiver_thread_context_,
+        [session = tci_session_]() { session->disconnectFromServer(); },
+        Qt::QueuedConnection);
+}
+
 void Configuration::impl::close_rig() {
+    ++rig_generation_;
     if (tci_retry_timer_)
         tci_retry_timer_->stop();
     ui_->test_PTT_push_button->setEnabled(false);
@@ -5291,3 +5354,4 @@ ENUM_QDATASTREAM_OPS_IMPL(Configuration, DataMode);
 ENUM_CONVERSION_OPS_IMPL(Configuration, DataMode);
 
 Q_LOGGING_CATEGORY(configuration_js8, "configuration.js8", QtWarningMsg)
+

@@ -102,6 +102,7 @@ private:
     QAudioDevice                  m_device;                 ///< Currently selected audio device.
     std::unique_ptr<QAudioSink>   m_sink;                   ///< Owned QAudioSink for playback.
     std::unique_ptr<QBuffer>      m_buffer;                 ///< In-memory buffer holding audio bytes.
+    quint64                       m_playbackGeneration = 0;
     QAudioFormat                  m_currentFormat;          ///< Format of the currently loaded audio.
     qreal                         m_volume  = 1.0;         ///< Playback volume/attenuation multiplier.
     unsigned                      m_msBuffer = 0;          ///< Buffer size in milliseconds.

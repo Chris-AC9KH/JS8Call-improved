@@ -91,12 +91,6 @@ void TransceiverFactory::set_tci_session(TCISession *session)
 std::unique_ptr<Transceiver>
 TransceiverFactory::create(ParameterPack const &params,
                            QThread *target_thread) {
-    qWarning() << "TransceiverFactory TCI create"
-           << "factory=" << this
-           << "tci_session=" << tci_session_
-           << "target_thread=" << target_thread
-           << "network_port=" << params.network_port;
-
     std::unique_ptr<Transceiver> result;
     switch (supported_transceivers()[params.rig_name].model_number_) {
     case CommanderId: {
@@ -200,3 +194,4 @@ ENUM_CONVERSION_OPS_IMPL(TransceiverFactory, Handshake);
 ENUM_CONVERSION_OPS_IMPL(TransceiverFactory, PTTMethod);
 ENUM_CONVERSION_OPS_IMPL(TransceiverFactory, TXAudioSource);
 ENUM_CONVERSION_OPS_IMPL(TransceiverFactory, SplitMode);
+

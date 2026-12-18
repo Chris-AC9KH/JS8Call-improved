@@ -1,3 +1,8 @@
+/**
+ * @file TCIAudioOutput.cpp
+ * @brief Transmit modulator audio over a shared TCI connection.
+ */
+
 #include "TCIAudioOutput.h"
 #include "JS8_Network/TciTxChronoPolicy.h"
 
@@ -61,8 +66,7 @@ void TCIAudioOutput::setUrl(QUrl const &url)
         create_client();
 
         if (m_session && m_client) {
-            m_session->connectToServer(m_url);
-            m_client->emitReadyIfReady();
+            m_session->ensureConnection(m_url);
         }
     }
 }
@@ -112,17 +116,25 @@ void TCIAudioOutput::create_client()
 
     m_client = m_session->client();
 
-    connect(m_client, &TCIClient::ready,
-            this, &TCIAudioOutput::handle_ready,
-            Qt::QueuedConnection);
+    connect(m_client, &TCIClient::endpointChanged, this, [this](QUrl const &url) {
+        if (url != m_url)
+            handle_disconnected();
+    });
 
-    connect(m_client, &TCIClient::disconnected,
-            this, &TCIAudioOutput::handle_disconnected,
-            Qt::QueuedConnection);
+    connect(m_client, &TCIClient::ready, this, [this](QUrl const &url) {
+        if (url == m_url)
+            handle_ready();
+    }, Qt::QueuedConnection);
 
-    connect(m_client, &TCIClient::error,
-            this, &TCIAudioOutput::handle_error,
-            Qt::QueuedConnection);
+    connect(m_client, &TCIClient::disconnected, this, [this](QUrl const &url) {
+        if (url == m_url)
+            handle_disconnected();
+    }, Qt::QueuedConnection);
+
+    connect(m_client, &TCIClient::error, this, [this](QString const &message, QUrl const &url) {
+        if (url == m_url)
+            handle_error(message);
+    }, Qt::QueuedConnection);
 
     connect(m_client, &TCIClient::txChronoRequested,
                         this, &TCIAudioOutput::handle_tx_chrono_requested,
@@ -237,11 +249,11 @@ void TCIAudioOutput::restart(QIODevice *source)
     }
 
     if (m_session)
-        m_session->connectToServer(m_url);
+        m_session->ensureConnection(m_url);
 
     // Already connected: activate immediately.
     // Otherwise, TCIClient::ready will call handle_ready().
-    if (m_client->isConnected() && m_client->isReady())
+    if (m_client->connectionUrl() == m_url && m_client->isConnected() && m_client->isReady())
         handle_ready();
 }
 
@@ -253,7 +265,7 @@ void TCIAudioOutput::pump_audio()
     if (!m_tx_audio_started || m_chrono_mode)
         return;
 
-    if (!m_client->isConnected() || !m_client->isReady())
+    if (m_client->connectionUrl() != m_url || !m_client->isConnected() || !m_client->isReady())
         return;
 
     if (!m_source->isOpen() || !m_source->isReadable()) {
@@ -391,7 +403,7 @@ void TCIAudioOutput::resume()
     if (!m_started || !m_client || !m_source)
         return;
 
-    if (!m_client->isConnected() || !m_client->isReady()) {
+    if (m_client->connectionUrl() != m_url || !m_client->isConnected() || !m_client->isReady()) {
         Q_EMIT status(tr("Waiting for TCI connection"));
         return;
     }
@@ -451,7 +463,7 @@ void TCIAudioOutput::handle_ready()
     if (m_stopping || !m_started || m_suspended)
         return;
 
-    if (!m_client || !m_client->isConnected() ||
+    if (!m_client || m_client->connectionUrl() != m_url || !m_client->isConnected() ||
         !m_client->isReady() || !m_source)
         return;
 
@@ -490,7 +502,7 @@ void TCIAudioOutput::handle_ready()
 void TCIAudioOutput::handle_tx_chrono_requested(TciTxAudioPolicy policy)
 {
     // Do not disable client pacing for stale, early, or inactive requests.
-    if (!m_client || !m_source ||
+    if (!m_client || m_client->connectionUrl() != m_url || !m_source ||
         !TciTxChronoPolicy::canAccept(
             m_stopping, m_started, m_suspended, m_tx_audio_started,
             m_client->isConnected(), m_client->isReady(),

@@ -1,3 +1,8 @@
+/**
+ * @file TciProtocolHandler.cpp
+ * @brief Track TCI server capabilities and derive transmit audio policy.
+ */
+
 #include "TciProtocolHandler.h"
 
 #include <QDebug>
