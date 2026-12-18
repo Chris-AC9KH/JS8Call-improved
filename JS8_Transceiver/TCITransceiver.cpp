@@ -10,11 +10,12 @@
 
 #include "JS8_Network/TCIClient.h"
 
-#include <QEventLoop>
+#include <QSemaphore>
 #include <QtGlobal>
 #include <QLoggingCategory>
-#include <QThread>
-#include <QTimer>
+
+#include <atomic>
+#include <memory>
 
 #include "moc_TCITransceiver.cpp"
 
@@ -28,26 +29,15 @@ TCITransceiver::TCITransceiver(TransceiverFactory::ParameterPack const &params,
     : PollingTransceiver{params.poll_interval, parent},
       m_session{session}
 {
-    m_url = QUrl(params.network_port);
-
-    if (!m_url.isValid() || m_url.scheme().isEmpty()) {
-        m_url = QUrl(QStringLiteral("ws://%1").arg(params.network_port));
-    }
-
-    qWarning() << "TCITransceiver ctor entry"
-              << "this=" << this
-              << "session=" << m_session;
+    m_url = TCISession::serverUrl(params.network_port);
+    if (m_url.isEmpty())
+        throw error{tr("Invalid TCI server address: %1").arg(params.network_port)};
 
     if (!m_session) {
         throw error{tr("TCI session is not available.")};
     }
 
     m_client = m_session->client();
-
-    qWarning() << "TCITransceiver ctor client"
-               << "this=" << this
-               << "session=" << m_session
-               << "client=" << m_client;
 
     if (!m_client) {
         throw error{tr("TCI client is not available.")};
@@ -68,52 +58,20 @@ TCITransceiver::TCITransceiver(TransceiverFactory::ParameterPack const &params,
     connect(m_client, &TCIClient::pttChanged,
             this, &TCITransceiver::handle_ptt_changed);
 
-    connect(m_client, &TCIClient::rxAudioFrame,
-        this, &TCITransceiver::handle_rx_audio_frame);
+    connect(m_client, &TCIClient::ready, this, [this](QUrl const &url) {
+        if (url == m_url)
+            handle_ready();
+    }, Qt::QueuedConnection);
 
-    connect(m_client, &TCIClient::ready,
-        this, &TCITransceiver::handle_ready,
-        Qt::QueuedConnection);
+    connect(m_client, &TCIClient::disconnected, this, [this](QUrl const &url) {
+        if (url == m_url)
+            handle_disconnected();
+    }, Qt::QueuedConnection);
 
-    connect(m_client, &TCIClient::disconnected,
-            this, &TCITransceiver::handle_disconnected,
-            Qt::QueuedConnection);
-
-    connect(m_client, &TCIClient::error,
-            this, &TCITransceiver::handle_error,
-            Qt::QueuedConnection);
-}
-
-QUrl TCITransceiver::make_url(TransceiverFactory::ParameterPack const &params) const
-{
-    QString endpoint = params.network_port.trimmed();
-
-    if (endpoint.isEmpty()) {
-        endpoint = QStringLiteral("127.0.0.1:40001");
-    }
-
-    if (endpoint.startsWith(QStringLiteral("ws://"), Qt::CaseInsensitive) ||
-        endpoint.startsWith(QStringLiteral("wss://"), Qt::CaseInsensitive)) {
-        return QUrl{endpoint};
-    }
-
-    // Accept either "host:port" or just "host".
-    QString host = endpoint;
-    quint16 port = 40001;
-
-    const int colon = endpoint.lastIndexOf(':');
-
-    if (colon > 0 && colon < endpoint.size() - 1) {
-        bool ok = false;
-        const auto parsed = endpoint.mid(colon + 1).toUShort(&ok);
-
-        if (ok && parsed > 0) {
-            host = endpoint.left(colon);
-            port = parsed;
-        }
-    }
-
-    return QUrl{QStringLiteral("ws://%1:%2").arg(host).arg(port)};
+    connect(m_client, &TCIClient::error, this, [this](QString const &message, QUrl const &url) {
+        if (url == m_url)
+            handle_error(message);
+    }, Qt::QueuedConnection);
 }
 
 int TCITransceiver::do_start()
@@ -135,62 +93,68 @@ int TCITransceiver::do_start()
     ready_ = false;
     started_ = false;
     stopping_ = false;
-    should_reconnect_ = true;
-    reconnect_attempt_ = 0;
+    // A nested event loop can dispatch stop() and delete this transceiver
+    // while TransceiverBase::startup() is still on the stack.
+    enum class StartupResult { Waiting, Ready, Failed };
+    struct StartupWait {
+        QSemaphore done;
+        std::atomic<StartupResult> result{StartupResult::Waiting};
+        QString failure_reason;
+    };
+    const auto wait = std::make_shared<StartupWait>();
 
-    create_reconnect_timer();
-    cancel_reconnect();
+    // The direct callbacks execute on the client thread. They only access
+    // shared wait state, which remains valid even if a callback races timeout.
+    const auto complete = [wait, url = m_url](StartupResult result, QUrl const &endpoint,
+                                               QString const &reason = {}) {
+        if (endpoint != url)
+            return;
 
-    QEventLoop wait_loop;
-    QTimer timeout;
-    timeout.setSingleShot(true);
+        auto expected = StartupResult::Waiting;
+        if (wait->result.compare_exchange_strong(expected, result)) {
+            wait->failure_reason = reason;
+            wait->done.release();
+        }
+    };
 
-    auto ready_connection =
-        connect(m_client, &TCIClient::ready,
-                &wait_loop, &QEventLoop::quit,
-                Qt::QueuedConnection);
-
-    auto error_connection =
-        connect(m_client, &TCIClient::error,
-                &wait_loop, &QEventLoop::quit,
-                Qt::QueuedConnection);
-
-    auto timeout_connection =
-        connect(&timeout, &QTimer::timeout,
-                &wait_loop, &QEventLoop::quit);
+    const auto ready_connection =
+        connect(m_client, &TCIClient::ready, this,
+                [complete](QUrl const &url) { complete(StartupResult::Ready, url); },
+                Qt::DirectConnection);
+    const auto error_connection =
+        connect(m_client, &TCIClient::error, this,
+                [complete](QString const &message, QUrl const &url) {
+                    complete(StartupResult::Failed, url, message);
+                },
+                Qt::DirectConnection);
+    const auto disconnected_connection =
+        connect(m_client, &TCIClient::disconnected, this,
+                [complete](QUrl const &url) { complete(StartupResult::Failed, url); },
+                Qt::DirectConnection);
 
     m_session->connectToServer(m_url);
-    m_client->emitReadyIfReady();
-
-    timeout.start(5000);
-    wait_loop.exec();
+    const bool completed = wait->done.tryAcquire(1, 5000);
 
     disconnect(ready_connection);
     disconnect(error_connection);
-    disconnect(timeout_connection);
+    disconnect(disconnected_connection);
 
-    if (!ready_ && m_client->isReady()) {
-        ready_ = true;
-    }
+    if (!completed || wait->result.load() != StartupResult::Ready ||
+        !m_client->isConnected() || !m_client->isReady()) {
+        // Read the reason only after the semaphore acquired the result.
+        if (completed && !wait->failure_reason.isEmpty())
+            throw error{tr("TCI connection failed: %1 (%2)")
+                            .arg(m_url.toString(), wait->failure_reason)};
 
-    if (!ready_) {
         throw error{
             tr("TCI connection failed or timed out: %1")
                 .arg(m_url.toString())
         };
     }
 
+    ready_ = true;
     started_ = true;
     connection_loss_reported_ = false;
-
-    // handle_ready() issues the one-time state queries for each session.
-    // The TCI server broadcasts subsequent state changes.
-    m_client->configureAudio(48000, 1, 512);
-    m_client->startRxAudio();
-
-    rx_audio_frames_ = 0;
-    rx_audio_bytes_ = 0;
-    rx_audio_sample_rate_ = 0;
 
     TRACE_CAT("TCITransceiver", "started" << state());
 
@@ -202,8 +166,6 @@ void TCITransceiver::do_stop()
     TRACE_CAT("TCITransceiver", "stopping" << state());
 
     stopping_ = true;
-    should_reconnect_ = false;
-    cancel_reconnect();
 
     if (m_client && m_client->isConnected()) {
         // The shared session's RX stream belongs to TCIAudioInput.
@@ -298,8 +260,8 @@ void TCITransceiver::handle_ready()
 {
     TRACE_CAT("TCITransceiver", "ready");
 
-    cancel_reconnect();
-    reconnect_attempt_ = 0;
+    if (!started_ || stopping_ || !m_client->isConnected() || !m_client->isReady())
+        return;
 
     // Protocol READY is not equivalent to a successful TransceiverBase
     // startup. Only do_start() may mark this transceiver started.
@@ -368,128 +330,12 @@ void TCITransceiver::handle_ptt_changed(bool on)
     applying_remote_state_ = false;
 }
 
-void TCITransceiver::handle_rx_audio_frame(QByteArray pcm, int sampleRate)
-{
-    rx_audio_frames_++;
-    rx_audio_bytes_ += pcm.size();
-    rx_audio_sample_rate_ = sampleRate;
-
-    if (!(rx_audio_frames_ % 50)) {
-        TRACE_CAT_POLL("TCITransceiver",
-                       "RX audio frames =" << rx_audio_frames_
-                                           << "bytes =" << rx_audio_bytes_
-                                           << "last frame =" << pcm.size()
-                                           << "sample rate =" << sampleRate);
-    }
-
-    // Phase 1: diagnostic only.
-    // Next step: feed pcm into JS8Call's existing decoder/audio-input path.
-}
-
-void TCITransceiver::schedule_reconnect()
-{
-    if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(
-            this,
-            [this]() {
-                schedule_reconnect();
-            },
-            Qt::QueuedConnection);
-        return;
-    }
-
-    create_reconnect_timer();
-
-    if (!reconnect_timer_)
-        return;
-
-    if (reconnect_timer_->isActive())
-        return;
-
-    if (!should_reconnect_ || stopping_)
-        return;
-
-    ++reconnect_attempt_;
-
-    int const delay_ms = qMin(10000, 500 * reconnect_attempt_);
-
-    TRACE_CAT("TCITransceiver",
-              "scheduling reconnect in"
-                  << delay_ms
-                  << "ms attempt"
-                  << reconnect_attempt_
-                  << "timerThread" << reconnect_timer_->thread()
-                  << "ownerThread" << thread()
-                  << "currentThread" << QThread::currentThread());
-
-    reconnect_timer_->start(delay_ms);
-}
-
-void TCITransceiver::create_reconnect_timer()
-{
-    if (reconnect_timer_)
-        return;
-
-    if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(
-            this,
-            [this]() {
-                create_reconnect_timer();
-            },
-            Qt::QueuedConnection);
-        return;
-    }
-
-    reconnect_timer_ = new QTimer(this);
-    reconnect_timer_->setSingleShot(true);
-
-    TRACE_CAT("TCITransceiver",
-              "created reconnect timer"
-                  << reconnect_timer_
-                  << "timerThread" << reconnect_timer_->thread()
-                  << "ownerThread" << thread()
-                  << "currentThread" << QThread::currentThread());
-
-    connect(reconnect_timer_, &QTimer::timeout,
-        this,
-        [this]() {
-            if (!should_reconnect_ || stopping_)
-                return;
-
-            TRACE_CAT("TCITransceiver",
-                      "attempting reconnect"
-                          << reconnect_attempt_
-                          << m_url
-                          << "thread" << QThread::currentThread()
-                          << "objectThread" << thread());
-
-            if (m_session)
-                m_session->connectToServer(m_url);
-        });
-}
-
-void TCITransceiver::cancel_reconnect()
-{
-    if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(
-            this,
-            [this]() {
-                cancel_reconnect();
-            },
-            Qt::QueuedConnection);
-        return;
-    }
-
-    if (reconnect_timer_ && reconnect_timer_->isActive())
-        reconnect_timer_->stop();
-}
-
 void TCITransceiver::report_connection_loss(QString const &reason)
 {
     // Configuration owns the transceiver lifecycle. An established CAT
     // connection must fail through TransceiverBase so Configuration can
     // update the UI, close this instance, and create a new one via its
-    // TCI-specific retry timer (introduced by patch 0001).
+    // TCI-specific retry timer.
     //
     // A failed *initial* connection is handled by do_start()'s timeout.
     // Socket error and disconnected signals can both arrive for one
@@ -508,8 +354,7 @@ void TCITransceiver::report_connection_loss(QString const &reason)
     qCWarning(tcitransceiver_js8) << message;
 
     // Emits Transceiver::failure and shuts down the base transceiver.
-    // Do not start the old reconnect timer: Configuration will create
-    // a fresh instance through the normal TransceiverBase startup path.
+    // Configuration will create a fresh instance through the normal startup path.
     offline(message);
 }
 

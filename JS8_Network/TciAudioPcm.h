@@ -1,3 +1,8 @@
+/**
+ * @file TciAudioPcm.h
+ * @brief Convert between TCI wire samples and JS8Call mono PCM.
+ */
+
 #pragma once
 
 #include "TCIStreamFrame.h"
@@ -5,21 +10,33 @@
 #include <QByteArray>
 #include <QtGlobal>
 
+/**
+ * @brief Convert between TCI wire samples and 48 kHz mono int16 PCM.
+ *
+ * Does not resample; the caller must verify the sample rate. TCI Stream.length
+ * counts scalar samples across all channels.
+ */
 namespace TciAudioPcm
 {
-// TCI Stream.length counts individual scalar samples across all channels.
-// Converts the 48-kHz mono int16 samples used by JS8Call to/from TCI audio.
-// Does not resample; the caller must verify the stream's sample rate.
+/**
+ * @brief Determine the width of an uncompressed TCI sample.
+ * @return Bytes per scalar sample, or zero for an unsupported type.
+ */
 int bytesPerSample(quint32 sampleType);
 
-// Invalid type, malformed payload, unsupported channel count, or invalid
-// framing returns an empty byte array. Stereo is interleaved L, R and
-// downmixed by arithmetic mean before conversion to mono int16.
+/**
+ * @brief Decode mono or interleaved stereo to little-endian mono int16 PCM.
+ * Stereo channels are averaged before conversion.
+ * @return Decoded PCM, or an empty array for unsupported or malformed input.
+ */
 QByteArray decodeToMonoInt16(TCIStream::StreamFrame const &frame);
 
-// Input is little-endian mono int16. Output interleaves and duplicates mono
-// into both channels when channels == 2. sampleCount is the number of scalar
-// values (mono frame count * channel count), not the number of time frames.
+/**
+ * @brief Encode little-endian mono int16 PCM to the requested wire format.
+ * Stereo output duplicates the mono sample into both channels. When supplied,
+ * sampleCount receives the total scalar values across channels.
+ * @return Encoded PCM, or an empty array for unsupported or malformed input.
+ */
 QByteArray encodeFromMonoInt16(QByteArray const &monoInt16,
                                quint32 sampleType,
                                quint32 channels,

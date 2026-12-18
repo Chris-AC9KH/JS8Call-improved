@@ -19,9 +19,7 @@ Q_DECLARE_LOGGING_CATEGORY(notificationaudio_js8)
  * @return None.
  */
 NotificationAudio::NotificationAudio(QObject *parent)
-    : QObject{parent}, m_stream{new NotificationSoundOutput} {
-    connect(m_stream.data(), &NotificationSoundOutput::status, this,
-            &NotificationAudio::status);
+    : QObject{parent}, m_stream{new NotificationSoundOutput(this)} {
     connect(m_stream.data(), &NotificationSoundOutput::error, this,
             &NotificationAudio::error);
 }
@@ -30,15 +28,6 @@ NotificationAudio::NotificationAudio(QObject *parent)
  * @brief Destructs the NotificationAudio object.
  */
 NotificationAudio::~NotificationAudio() { stop(); }
-
-/**
- * @brief Handles status messages from the SoundOutput.
- * @param message The status message.
- */
-void NotificationAudio::status(QString const message) {
-    if (message == "Idle")
-        stop();
-}
 
 /**
  * @brief Handles error messages from the SoundOutput.

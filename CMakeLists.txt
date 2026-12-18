@@ -111,10 +111,33 @@ include(GNUInstallDirs)
 #------------------------------------------------------------------------------#
 
 option(JS8_ENABLE_ASAN "Build with AddressSanitizer" OFF)
+option(JS8_ENABLE_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
+option(JS8_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
+
+if(JS8_ENABLE_TSAN AND (JS8_ENABLE_ASAN OR JS8_ENABLE_UBSAN))
+    message(FATAL_ERROR "ThreadSanitizer requires a separate build")
+endif()
+
+if(JS8_ENABLE_ASAN OR JS8_ENABLE_UBSAN OR JS8_ENABLE_TSAN)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" OR MSVC)
+        message(FATAL_ERROR "Sanitizer builds require GCC or Clang with GNU-style flags")
+    endif()
+    add_compile_options(-fno-omit-frame-pointer -g)
+endif()
 
 if(JS8_ENABLE_ASAN)
-    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+    add_compile_options(-fsanitize=address)
     add_link_options(-fsanitize=address)
+endif()
+
+if(JS8_ENABLE_UBSAN)
+    add_compile_options(-fsanitize=undefined)
+    add_link_options(-fsanitize=undefined)
+endif()
+
+if(JS8_ENABLE_TSAN)
+    add_compile_options(-fsanitize=thread)
+    add_link_options(-fsanitize=thread)
 endif()
 
 option(JS8_RIG_NONE_CAN_SPLIT "Allow split operation with \"None\" as rig.")

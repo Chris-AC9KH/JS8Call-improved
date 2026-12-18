@@ -40,11 +40,6 @@ class NotificationAudio : public QObject {
     ~NotificationAudio();
 
   public slots:
-    /**
-     * @brief Relay a status message from internal components.
-     * @param message Informational text.
-     */
-    void status(QString message);
 
     /**
      * @brief Relay an error message from internal components.

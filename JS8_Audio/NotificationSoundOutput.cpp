@@ -11,6 +11,7 @@
 
 #include <QAudioSink>
 #include <QBuffer>
+#include <QThread>
 
 NotificationSoundOutput::NotificationSoundOutput(QObject *parent)
     : QObject(parent)
@@ -19,10 +20,7 @@ NotificationSoundOutput::NotificationSoundOutput(QObject *parent)
 
 NotificationSoundOutput::~NotificationSoundOutput()
 {
-    if (m_sink) {
-        disconnect(m_sink.get(), nullptr, this, nullptr);
-        m_sink->stop();
-    }
+    release();
 }
 
 /**
@@ -60,15 +58,8 @@ void NotificationSoundOutput::setAttenuation(qreal const a)
 void NotificationSoundOutput::play(QByteArray const &data,
                                    QAudioFormat const &format)
 {
-    if (m_sink) {
-        disconnect(m_sink.get(), nullptr, this, nullptr);
-        m_sink->stop();
-    }
-
-    if (m_buffer) {
-        m_buffer->close();
-        m_buffer.reset();
-    }
+    Q_ASSERT(QThread::currentThread() == thread());
+    release();
 
     if (m_device.isNull()) {
         Q_EMIT error(tr("No audio output device configured."));
@@ -112,18 +103,18 @@ void NotificationSoundOutput::play(QByteArray const &data,
         }
     }
 
-    connect(m_sink.get(), &QAudioSink::stateChanged,
-            this, &NotificationSoundOutput::handleStateChanged);
+    const auto generation = m_playbackGeneration;
+    connect(m_sink.get(), &QAudioSink::stateChanged, this,
+            [this, generation](QAudio::State state) {
+                if (generation == m_playbackGeneration)
+                    handleStateChanged(state);
+            }, Qt::QueuedConnection);
 
     m_sink->start(m_buffer.get());
 
     if (m_sink->error() != QAudio::NoError) {
         Q_EMIT error(tr("Failed to start audio output."));
-        m_sink->stop();
-        if (m_buffer) {
-            m_buffer->close();
-            m_buffer.reset();
-        }
+        release();
     }
 }
 
@@ -138,6 +129,8 @@ void NotificationSoundOutput::stop()
 // Private
 void NotificationSoundOutput::release()
 {
+    Q_ASSERT(QThread::currentThread() == thread());
+    ++m_playbackGeneration;
     if (m_sink) {
         disconnect(m_sink.get(), nullptr, this, nullptr);
         m_sink->stop();
@@ -166,10 +159,7 @@ void NotificationSoundOutput::handleStateChanged(QAudio::State const newState)
 
     case QAudio::IdleState:
     case QAudio::StoppedState:
-        if (m_buffer) {
-            m_buffer->close();
-            m_buffer.reset();
-        }
+        release();
         Q_EMIT status(tr("Idle"));
         break;
     }

@@ -1,3 +1,8 @@
+/**
+ * @file TciAudioPcm.cpp
+ * @brief Convert between TCI wire samples and JS8Call mono PCM.
+ */
+
 #include "TciAudioPcm.h"
 
 #include <QtEndian>

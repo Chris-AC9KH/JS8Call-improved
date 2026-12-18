@@ -1,3 +1,8 @@
+/**
+ * @file TCIClient.cpp
+ * @brief WebSocket transport, CAT commands and audio streams for TCI.
+ */
+
 #include "TCIClient.h"
 #include "TCIStreamFrame.h"
 #include "TciAudioPcm.h"
@@ -70,8 +75,7 @@ void TCIClient::connectToServer(QUrl const &url)
 
     if (url_ == url && (connected_ || connecting_)) {
         qCInfo(tcinetworking_js8) << "TCI connection already active or pending:"
-                << "client=" << this
-                << "url=" << url;
+                << url;
 
         emitReadyIfReady();
         return;
@@ -80,17 +84,19 @@ void TCIClient::connectToServer(QUrl const &url)
     connected_ = false;
     connecting_ = true;
     ready_ = false;
+    const bool endpoint_changed = url_ != url;
     url_ = url;
 
     resetProtocolState();
     push_policy_logged_ = false;
 
     destroySocket();
+    if (endpoint_changed)
+        Q_EMIT endpointChanged(url_);
     createSocket();
 
     qCInfo(tcinetworking_js8) << "Opening TCI connection:"
-            << "client=" << this
-            << "url=" << url;
+            << url;
 
     socket_->open(url);
 }
@@ -178,6 +184,13 @@ void TCIClient::queryPtt()
 
 void TCIClient::configureAudio(int sampleRate, int channels, int samplesPerFrame)
 {
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, sampleRate, channels, samplesPerFrame]() {
+            configureAudio(sampleRate, channels, samplesPerFrame);
+        }, Qt::QueuedConnection);
+        return;
+    }
+
     audio_sample_rate_ = sampleRate;
     audio_channels_ = channels;
     audio_samples_per_frame_ = samplesPerFrame;
@@ -354,8 +367,7 @@ void TCIClient::onConnected()
     connected_ = true;
     connecting_ = false;
 
-    qCInfo(tcinetworking_js8) << "Connected to TCI server"
-            << "client=" << this;
+    qCInfo(tcinetworking_js8) << "Connected to TCI server";
 
     Q_EMIT connected();
 }
@@ -366,12 +378,11 @@ void TCIClient::onDisconnected()
     connecting_ = false;
     ready_ = false;
 
-    qCInfo(tcinetworking_js8) << "Disconnected from TCI server"
-            << "client=" << this;
+    qCInfo(tcinetworking_js8) << "Disconnected from TCI server";
 
     destroySocket();
 
-    Q_EMIT disconnected();
+    Q_EMIT disconnected(url_);
 }
 
 void TCIClient::onTextMessageReceived(const QString &message)
@@ -415,9 +426,12 @@ void TCIClient::onTextMessageReceived(const QString &message)
 
 void TCIClient::onBinaryMessageReceived(QByteArray const &message)
 {
+    Q_ASSERT(QThread::currentThread() == thread());
+    ++rx_statistics_.binaryMessages;
     TCIStream::StreamFrame const frame = TCIStream::parseFrame(message);
 
     if (!frame.valid) {
+        ++rx_statistics_.invalidMessages;
         qWarning() << "Invalid TCI binary frame:" << message.size();
         return;
     }
@@ -458,6 +472,7 @@ void TCIClient::onBinaryMessageReceived(QByteArray const &message)
         return;
     }
 
+    ++rx_statistics_.audioFrames;
     if (!rx_format_logged_) {
         rx_format_logged_ = true;
         logBinaryFrame(QStringLiteral("RX"), frame, message.size());
@@ -475,6 +490,8 @@ void TCIClient::onBinaryMessageReceived(QByteArray const &message)
     if (monoInt16.isEmpty())
         return;
 
+    ++rx_statistics_.decodedFrames;
+    rx_statistics_.decodedBytes += quint64(monoInt16.size());
     Q_EMIT rxAudioFrame(monoInt16,
                         static_cast<int>(frame.sampleRate));
 }
@@ -486,26 +503,39 @@ void TCIClient::onErrorOccurred(QAbstractSocket::SocketError socketError)
                 : tr("Unknown TCI socket error.");
 
     if (socketError == QAbstractSocket::RemoteHostClosedError) {
-        qInfo() << "TCI socket closed by remote host:"
+        qCInfo(tcinetworking_js8) << "TCI socket closed by remote host:"
                 << message;
 
-        Q_EMIT error(tr("TCI disconnected"));
+        Q_EMIT error(tr("TCI disconnected"), url_);
 
         return;
     }
 
-    qWarning() << "TCI socket error:" << message;
+    qCWarning(tcinetworking_js8) << "TCI socket error:" << message;
     // A failed initial connect may not emit disconnected(). Without
     // clearing this flag subsequent retries return as 'already connecting'.
     if (!connected_) {
         connecting_ = false;
         destroySocket();
     }
-    Q_EMIT error(message);
+    Q_EMIT error(message, url_);
+}
+
+TCIClient::RxStatistics TCIClient::rxStatistics() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    return rx_statistics_;
+}
+
+bool TCIClient::isRxIdle() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    return ptt_state_seen_ && !ptt_state_;
 }
 
 void TCIClient::resetProtocolState()
 {
+    rx_statistics_ = {};
     server_info_ = {};
     capabilities_ = {};
     protocol_handler_.reset();
@@ -589,7 +619,7 @@ void TCIClient::emitReadyIfReady()
     }
 
     if (ready_)
-        Q_EMIT ready();
+        Q_EMIT ready(url_);
 }
 
 void TCIClient::logServerInfo() const
@@ -739,7 +769,7 @@ void TCIClient::parseTextMessage(const QString &message)
     if (name == "ready") {
         if (!ready_) {
             ready_ = true;
-            emit ready();
+            Q_EMIT ready(url_);
         }
 
         return;
@@ -878,3 +908,4 @@ QString TCIClient::semicolon(QString message)
 }
 
 Q_LOGGING_CATEGORY(tcinetworking_js8, "tcinetworking.js8", QtInfoMsg)
+

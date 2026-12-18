@@ -381,6 +381,8 @@ UI_Constructor::UI_Constructor(QString const &program_info,
             &UI_Constructor::dataSink);
     connect(&m_audioThread, &QThread::finished, m_detector,
             &QObject::deleteLater);
+    connect(&m_audioThread, &QThread::finished, m_tciSession,
+            &QObject::deleteLater);
 
     // setup the waterfall
     connect(m_wideGraph.data(), &WideGraph::f11f12, this,

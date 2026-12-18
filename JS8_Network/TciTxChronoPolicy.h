@@ -1,11 +1,19 @@
+/**
+ * @file TciTxChronoPolicy.h
+ * @brief Validate server-paced transmit audio requests.
+ */
+
 #pragma once
 
 #include "TciProtocolHandler.h"
 
-// Validate a TX_CHRONO request before consuming source samples or changing
-// the client's audio pacing mode. Zero means unusable/unsupported.
+/** @brief Validate TX_CHRONO requests before changing pacing or consuming audio. */
 namespace TciTxChronoPolicy
 {
+/**
+ * @brief Check whether a transmit request can be accepted in the current stream state.
+ * @return True if the stream and source are ready for transmission.
+ */
 inline bool canAccept(bool stopping, bool started, bool suspended,
                       bool txAudioStarted, bool connected, bool ready,
                       bool sourceReadable)
@@ -14,6 +22,10 @@ inline bool canAccept(bool stopping, bool started, bool suspended,
            connected && ready && sourceReadable;
 }
 
+/**
+ * @brief Validate the request format and convert its count to mono source samples.
+ * @return The number of samples to read, or zero for an unusable request.
+ */
 inline int monoSamplesRequested(const TciTxAudioPolicy &policy)
 {
     if (policy.timing != TciTxAudioPolicy::Timing::ChronoDriven ||
