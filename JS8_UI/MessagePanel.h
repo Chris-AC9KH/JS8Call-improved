@@ -17,6 +17,7 @@ class MessagePanel;
 class MessagePanel : public QWidget {
   Q_OBJECT
 public:
+  /** @brief Construct the message panel with its own inbox database connection. */
   explicit MessagePanel(QString inboxPath, QWidget* parent = nullptr);
   ~MessagePanel() override;
 signals:
@@ -27,7 +28,9 @@ signals:
   void messageDeleted(int id);
 
 public slots:
+  /** @brief Set the callsign filter and refresh the displayed messages. */
   void setCall(const QString &call);
+  /** @brief Reload the filtered messages and update message counts. */
   void refresh();
   void populateMessages(QList<QPair<int, Message>> msgs);
   QString prepareReplyMessage(QString path, QString text);
@@ -47,7 +50,7 @@ private:
   void deleteMessage(int id);
   void markMessageRead(int id);
   Ui::MessagePanel *ui;
-  Inbox *inbox;
+  Inbox inbox;
   QMenu *replyMenu;
   QAction *replyToPathAction;
   QAction *replyToOriginalViaPathAction;

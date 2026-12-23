@@ -74,9 +74,9 @@ int messageIdForRow(QTableWidget *table, int row) {
 } // namespace
 
 MessagePanel::MessagePanel(QString inboxPath, QWidget *parent)
-        : QWidget(parent), ui(new Ui::MessagePanel), inbox(new Inbox(inboxPath)) {
+        : QWidget(parent), ui(new Ui::MessagePanel), inbox(inboxPath) {
     this->call = "%";
-    inbox->open();
+    inbox.open();
 
     ui->setupUi(this);
 
@@ -136,14 +136,11 @@ MessagePanel::~MessagePanel() { delete ui; }
 void MessagePanel::setCall(const QString &call) {
     this->call = call;
     setWindowTitle(QString("Messages: %1").arg(call == "%" ? "All" : call));
-    if (!inbox)
-        return;
-
     refresh();
 }
 
 void MessagePanel::refresh() {
-    QList<QPair<int, Message>> msgs = inbox->fetchForCall(this->call);
+    QList<QPair<int, Message>> msgs = inbox.fetchForCall(this->call);
     populateMessages(msgs);
 
     emit countsUpdated();
@@ -279,25 +276,25 @@ void MessagePanel::deleteSelectedMessages() {
 }
 
 void MessagePanel::deleteMessage(int id) {
-    if (!inbox->open()) {
+    if (!inbox.open()) {
         return;
     }
 
-    if (inbox->del(id)) {
+    if (inbox.del(id)) {
         emit messageDeleted(id);
     }
 }
 
 void MessagePanel::markMessageRead(int id) {
-    if (!inbox->open()) {
+    if (!inbox.open()) {
         return;
     }
 
-    auto msg = inbox->value(id);
+    auto msg = inbox.value(id);
 
     if (msg.type() == "UNREAD") {
         msg.setType("READ");
-        inbox->set(id, msg);
+        inbox.set(id, msg);
 
         // Also clear the unread flag in the table UI for this message id
         auto *table = ui->messageTableWidget;
@@ -350,11 +347,11 @@ void MessagePanel::configureReplyButton(int row, const QString &messageText) {
         return;
     }
 
-    if (!inbox->open()) {
+    if (!inbox.open()) {
         return;
     }
 
-    const auto msg = inbox->value(mid);
+    const auto msg = inbox.value(mid);
     const auto path = msg.params().value("PATH").toString().trimmed();
     if (path.isEmpty()) {
         return;
@@ -453,10 +450,10 @@ void MessagePanel::on_replyPushButton_clicked() {
     // guessed offset. The id (from the Id column above) is the only piece of
     // widget state this needs; everything else comes straight from inbox_v2,
     // which is now the actual source of truth for the message's fields.
-    if (!inbox->open()) {
+    if (!inbox.open()) {
         return;
     }
-    auto msg = inbox->value(mid);
+    auto msg = inbox.value(mid);
     auto path = msg.params().value("PATH").toString();
 
     auto text = "[MESSAGE]";

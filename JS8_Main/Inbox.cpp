@@ -113,6 +113,8 @@ Inbox::~Inbox() { close(); }
 bool Inbox::isOpen() { return db_ != nullptr; }
 
 bool Inbox::open() {
+    if (isOpen()) return true;
+
     int rc = sqlite3_open(path_.toLocal8Bit().data(), &db_);
     if (rc != SQLITE_OK) {
         close();
@@ -121,6 +123,8 @@ bool Inbox::open() {
 
     // Ensure schemas and migrate v1 -> v2 if needed
     if (!ensureSchemaAndMigrate()) {
+        qCWarning(inbox_js8) << "Unable to initialize inbox database:" << error();
+        close();
         return false;
     }
 
