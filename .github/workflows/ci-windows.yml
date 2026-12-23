@@ -27,6 +27,8 @@ jobs:
     - uses: actions/checkout@v5
       with:
         fetch-depth: 0
+        
+    - run: choco install unzip -y --no-progress
 
     - name: Setup Vulkan SDK
       uses: humbletim/setup-vulkan-sdk@c25f41106918cde0bf347e6f201277392b3a9e9d
