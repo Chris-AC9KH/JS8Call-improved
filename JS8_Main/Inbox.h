@@ -18,6 +18,10 @@ class Inbox {
     ~Inbox();
 
     bool isOpen();
+    /**
+     * @brief Open and initialize the database, or reuse an existing connection.
+     * @return True if the database is open and initialized; false on failure.
+     */
     bool open();
     void close();
     QString error();
