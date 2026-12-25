@@ -33,3 +33,5 @@ docs/html/
 *.qph
 *.ts
 *.qm
+
+.venv/

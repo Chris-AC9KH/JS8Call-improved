@@ -1,0 +1,3 @@
+[submodule "JS8Core"]
+	path = JS8Core
+	url = https://github.com/JS8Call-improved/JS8Core.git

@@ -1,0 +1,17 @@
+[Unit]
+Description=JS8Net Headless JS8 Transceiver Server
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=js8net
+Group=js8net
+SupplementaryGroups=dialout audio
+StateDirectory=js8net
+ExecStart=/usr/bin/js8net --bind 0.0.0.0 --port 8080 --config /var/lib/js8net/config.json
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

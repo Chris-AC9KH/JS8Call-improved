@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JS8Net Console</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="cluster">
+      <strong>JS8Net</strong>
+      <span id="station" class="pill">N0CALL</span>
+      <input id="vfo-input" class="vfo" value="7.078.000" title="Enter MHz (e.g. 14.078) or Hz and press Enter">
+      <span id="rig-mode" class="pill">DIG-U</span>
+      <span id="ptt-badge" class="badge off">RX</span>
+    </div>
+    <div class="cluster bands" id="band-bar">
+      <button type="button" data-hz="1843500" class="band-btn">160m</button>
+      <button type="button" data-hz="3578000" class="band-btn">80m</button>
+      <button type="button" data-hz="5353000" class="band-btn">60m</button>
+      <button type="button" data-hz="7078000" class="band-btn">40m</button>
+      <button type="button" data-hz="10130000" class="band-btn">30m</button>
+      <button type="button" data-hz="14078000" class="band-btn">20m</button>
+      <button type="button" data-hz="18104000" class="band-btn">17m</button>
+      <button type="button" data-hz="21078000" class="band-btn">15m</button>
+      <button type="button" data-hz="24922000" class="band-btn">12m</button>
+      <button type="button" data-hz="28078000" class="band-btn">10m</button>
+      <button type="button" data-hz="50318000" class="band-btn">6m</button>
+      <button type="button" data-hz="144178000" class="band-btn">2m</button>
+    </div>
+    <div class="cluster">
+      <div class="utc-box">
+        <span id="utc-clock">00:00:00 UTC</span>
+        <div class="slot-track"><div id="slot-bar"></div></div>
+      </div>
+      <button type="button" id="tune-btn" class="secondary">Tune</button>
+      <button type="button" id="open-settings" class="secondary">Settings</button>
+      <span id="ws-status" class="badge">OFFLINE</span>
+    </div>
+  </header>
+
+  <section id="waterfall-panel">
+    <div class="wf-toolbar">
+      <span id="audio-offset">Offset: 1500 Hz</span>
+      <span id="rf-actual">RF: —</span>
+      <label class="slider-lbl">Gain <input type="range" id="wf-gain" min="-20" max="30" value="0"></label>
+      <label class="slider-lbl">Range <input type="range" id="wf-range" min="15" max="70" value="40"></label>
+    </div>
+    <canvas id="ruler" width="1024" height="22"></canvas>
+    <canvas id="spectrum" width="1024" height="44"></canvas>
+    <canvas id="waterfall" width="1024" height="150"></canvas>
+  </section>
+
+  <main class="workspace">
+    <div id="decodes-wrap">
+      <table>
+        <thead>
+          <tr><th>UTC</th><th>SNR</th><th>DT</th><th>Offset</th><th>Mode</th><th>Call</th><th>Message</th></tr>
+        </thead>
+        <tbody id="decodes"></tbody>
+      </table>
+    </div>
+    <aside id="heard-wrap">
+      <div class="aside-hdr">Heard Stations (<span id="heard-count">0</span>)</div>
+      <table>
+        <thead>
+          <tr><th>Call</th><th>SNR</th><th>Hz</th><th>Age</th></tr>
+        </thead>
+        <tbody id="heard-list"></tbody>
+      </table>
+    </aside>
+  </main>
+
+  <footer class="tx-dock">
+    <div class="macro-bar">
+      <select id="tx-submode" title="TX Submode">
+        <option value="4">Slow (30s)</option>
+        <option value="0" selected>Normal (15s)</option>
+        <option value="1">Fast (10s)</option>
+        <option value="8">JS8-80 / 160 (Async)</option>
+      </select>
+      <button type="button" class="macro-btn" data-macro="HB">@HB</button>
+      <button type="button" class="macro-btn" data-macro="CQ">CQ</button>
+      <button type="button" class="macro-btn" data-macro="SNR">SNR?</button>
+      <button type="button" class="macro-btn" data-macro="73">73</button>
+    </div>
+    <form id="tx-form">
+      <input id="tx-to" name="to" placeholder="To / @ALLCALL" size="13">
+      <input name="text" placeholder="Type JS8 message and press Enter..." autocomplete="off" required>
+      <button type="submit">Send TX</button>
+      <button type="button" id="stop-tx" class="stop">Halt</button>
+    </form>
+  </footer>
+
+  <dialog id="settings-dialog">
+    <form id="cfg-form">
+      <h3>Station, Rig & Audio Configuration</h3>
+      <div class="cfg-grid">
+        <h4>Station</h4>
+        <label>Callsign</label><input id="cfg-callsign" placeholder="N0CALL">
+        <label>Grid Square</label><input id="cfg-grid" placeholder="EN45">
+
+        <h4>Hamlib Rig Control</h4>
+        <label>Enable Rig</label><input type="checkbox" id="cfg-enable-rig">
+        <label>Filter Models</label><input id="cfg-rig-filter" placeholder="Type e.g. Icom, 7300, Yaesu, NET...">
+        <label>Rig Model</label><select id="cfg-rig-model"></select>
+        <label>Serial / Host</label><input id="cfg-rig-port" list="serial-ports-list" placeholder="/dev/cu.usbserial-... or 127.0.0.1:4532">
+        <datalist id="serial-ports-list"></datalist>
+        <label>Baud Rate</label>
+        <select id="cfg-rig-baud">
+          <option value="4800">4800</option>
+          <option value="9600">9600</option>
+          <option value="19200">19200</option>
+          <option value="38400">38400</option>
+          <option value="57600">57600</option>
+          <option value="115200">115200</option>
+        </select>
+
+        <h4>Audio I/O (miniaudio)</h4>
+        <label>Enable Audio</label><input type="checkbox" id="cfg-enable-audio">
+        <label>Audio Input</label><select id="cfg-audio-in"></select>
+        <label>Audio Output</label><select id="cfg-audio-out"></select>
+      </div>
+      <div class="cfg-actions">
+        <span id="cfg-status"></span>
+        <button type="button" id="close-settings" class="secondary">Close</button>
+        <button type="submit">Save & Apply</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
